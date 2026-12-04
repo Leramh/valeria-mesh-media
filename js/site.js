@@ -468,11 +468,11 @@ function sizeHero(){
 }
 function drawGlyphs(now, p){
   const c = H.ctx, cs = H.cs, cols = H.cols, rows = H.rows; c.clearRect(0, 0, H.W, H.Hh);
-  const ga = reduced ? .9 : 1 - clamp(p / .2); if (ga <= 0) return;
+  const ga = reduced ? .9 : 1 - clamp((p - .12) / .2); if (ga <= 0) return;
   const hold = 2200, morph = 700, el = now - H.t0;
   if (el > hold + morph) { H.cur = (H.cur + 1) % H.masks.length; H.t0 = now; }
   const m = clamp((now - H.t0 - hold) / morph), a = H.masks[H.cur], b = H.masks[(H.cur + 1) % H.masks.length];
-  const spread = p * 900, sw = Math.max(2, cs * .42), sh = Math.max(3, cs * .72);
+  const spread = ease(clamp((p - .06) / .3)) * 900, sw = Math.max(2, cs * .42), sh = Math.max(3, cs * .72);
   c.fillStyle = `rgba(90,130,255,${(.85 * ga).toFixed(3)})`;
   for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
     const i = y * cols + x, on = H.th[i] < m ? b[i] : a[i]; if (!on) continue;
@@ -482,12 +482,14 @@ function drawGlyphs(now, p){
 }
 function updHero(now){
   if (!hx) return;
-  const {p, vis} = reduced ? {p: 1, vis: true} : pin(hx, H.stage); if (!vis) return;
+  const pp = reduced ? {p: 1, vis: true} : pin(hx, H.stage); if (!pp.vis) return;
+  /* прогресс догоняет прокрутку плавно: сцена проигрывается, а не перематывается */
+  if (H.ps == null) H.ps = pp.p; H.ps += (pp.p - H.ps) * .07; const p = Math.abs(pp.p - H.ps) < .0005 ? pp.p : H.ps;
   drawGlyphs(now, reduced ? 0 : p);
-  const lo = 1 - clamp((p - .04) / .1), o = reduced ? 1 : clamp((p - .08) / .1);
-  const g = ease(clamp((p - .08) / .55)), s = reduced ? 1 : H.s0 + (1 - H.s0) * g, d = reduced ? .6 : ease(clamp((p - .25) / .5));
+  const lo = 1 - clamp((p - .2) / .1), o = reduced ? 1 : clamp((p - .24) / .12);
+  const g = ease(clamp((p - .24) / .56)), s = reduced ? 1 : H.s0 + (1 - H.s0) * g, d = reduced ? .6 : ease(clamp((p - .25) / .5));
   H.line.style.opacity = reduced ? 0 : lo;
-  H.br.style.opacity = p > .03 ? 0 : '';
+  if (H.br) H.br.style.opacity = p > .03 ? 0 : '';
   H.word.style.setProperty('--s', s.toFixed(4)); H.word.style.setProperty('--o', o.toFixed(3));
   H.mx += (H.tx - H.mx) * .06; H.my += (H.ty - H.my) * .06;
   const wob = fine ? 0 : Math.sin(now / 1400) * .25;
@@ -567,4 +569,356 @@ function loop(now){
 const start = () => { sizeAll(); requestAnimationFrame(loop); };
 (document.fonts && document.fonts.ready) ? document.fonts.ready.then(start) : addEventListener('load', start);
 addEventListener('load', () => { sizeAll(); dirty = true; });
+})();
+
+/* v13: галерея-цилиндр на WebGL (как revaprasetya.com), спираль работ, пиксельные надписи, мелочи первого экрана. */
+(() => {
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const fam = () => getComputedStyle(document.body).fontFamily;
+
+/* ── список работ: у строки без картинки (сайт) превью у курсора не показываем ── */
+const pv = $('.wx-pv');
+if (pv) $$('.wx-row:not([data-img])').forEach(r => r.addEventListener('mouseenter', () => pv.classList.remove('on')));
+
+/* ── первый экран: «Листайте» исчезает, как только начали листать ── */
+const hint = $('.hx-hint'), hx = $('.hx');
+if (hint && hx) {
+  const upd = () => { hint.style.opacity = hx.getBoundingClientRect().top < -40 ? '0' : ''; };
+  document.addEventListener('scroll', upd, {passive: true, capture: true}); upd();
+}
+
+/* ═══════════ галерея-цилиндр ═══════════
+   Зритель стоит внутри цилиндра: в центре кадр ровный, к краям картинки растут, растягиваются,
+   размываются с цветными краями и уходят «за голову». Блок высотой в один экран: вертикальная прокрутка
+   страницы проходит насквозь и только подталкивает ленту. Листать: перетаскиванием, тачпадом вбок, стрелками. */
+const VS = `
+attribute vec2 aP;
+uniform vec2 uView; uniform float uC, uW, uH, uR, uBand, uPivot;
+varying vec2 vUv; varying float vA; varying vec2 vLoc;
+void main(){
+  float s = uC + (aP.x - .5) * uW;
+  float a = clamp(s / uR, -1.42, 1.42);
+  float k = 1. / cos(a);
+  float x = uR * tan(a);
+  float p0 = (uPivot - .5) * uH;
+  float yl = (aP.y - .5) * uH;
+  float y = uBand + p0 + (yl - p0) * k;
+  vec2 px = vec2(uView.x * .5 + x, y);
+  gl_Position = vec4(px.x / uView.x * 2. - 1., 1. - px.y / uView.y * 2., 0., 1.);
+  vUv = vec2(aP.x, aP.y); vA = s / uR; vLoc = (aP - .5) * vec2(uW, uH);
+}`;
+const FS = `
+precision highp float;
+uniform sampler2D uT; uniform float uW, uH, uRad, uA0, uA1, uFade;
+varying vec2 vUv; varying float vA; varying vec2 vLoc;
+vec3 tap(vec2 uv, float o, float ch){
+  return vec3(texture2D(uT, uv + vec2(o * ch, 0.)).r, texture2D(uT, uv).g, texture2D(uT, uv - vec2(o * ch, 0.)).b);
+}
+void main(){
+  vec2 q = abs(vLoc) - vec2(uW, uH) * .5 + uRad;
+  float d = length(max(q, 0.)) + min(max(q.x, q.y), 0.) - uRad;
+  float m = clamp(.5 - d, 0., 1.);
+  float t = smoothstep(uA0, uA1, abs(vA));
+  float o = t * .018;
+  vec3 c = vec3(0.);
+  c += tap(vUv + vec2(-3. * o, 0.), o * .9, 1.) * .1;
+  c += tap(vUv + vec2(-2. * o, 0.), o * .9, 1.) * .14;
+  c += tap(vUv + vec2(-1. * o, 0.), o * .9, 1.) * .17;
+  c += tap(vUv, o * .9, 1.) * .18;
+  c += tap(vUv + vec2(1. * o, 0.), o * .9, 1.) * .17;
+  c += tap(vUv + vec2(2. * o, 0.), o * .9, 1.) * .14;
+  c += tap(vUv + vec2(3. * o, 0.), o * .9, 1.) * .1;
+  float a = m * (1. - smoothstep(1.15, 1.38, abs(vA))) * uFade;
+  gl_FragColor = vec4(c * a, a);
+}`;
+
+function stubTexture(text, ar){
+  const [a, b] = ar.split('/').map(Number), w = 900, h = Math.round(w * b / a), c = document.createElement('canvas');
+  c.width = w; c.height = h; const x = c.getContext('2d');
+  x.fillStyle = '#E7EDF6'; x.fillRect(0, 0, w, h);
+  x.strokeStyle = 'rgba(11,26,51,.06)'; x.lineWidth = 1.5;
+  for (let i = -h; i < w; i += 22) { x.beginPath(); x.moveTo(i, h); x.lineTo(i + h, 0); x.stroke(); }
+  x.fillStyle = '#4A5872'; x.font = `500 26px ${fam()}`; x.fillText('ЗАГЛУШКА', 36, h - 80);
+  x.font = `400 34px ${fam()}`; x.fillText(text, 36, h - 36);
+  return c;
+}
+
+function Cylinder(sec){
+  const stage = $('.cg-stage', sec), cv = $('.cg-canvas', sec), title = $('.cg-title', sec), cnt = $('.cg-count b', sec);
+  const lis = $$('.cg-it', sec);
+  if (reduced || !lis.length) return;
+  const gl = cv.getContext('webgl', {premultipliedAlpha: true, antialias: true, alpha: true});
+  if (!gl) return;
+  const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+  const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(pr);
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) return;
+  gl.useProgram(pr);
+  sec.classList.add('gl');
+  /* полоска из 80 колонок: изгиб получается плавным */
+  const SEG = 80, v = [];
+  for (let i = 0; i <= SEG; i++) { const x = i / SEG; v.push(x, 0, x, 1); }
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
+  const aP = gl.getAttribLocation(pr, 'aP'); gl.enableVertexAttribArray(aP); gl.vertexAttribPointer(aP, 2, gl.FLOAT, false, 0, 0);
+  const U = {}; ['uView', 'uC', 'uW', 'uH', 'uR', 'uBand', 'uPivot', 'uT', 'uRad', 'uA0', 'uA1', 'uFade'].forEach(n => U[n] = gl.getUniformLocation(pr, n));
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+
+  const mkTex = src => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]].forEach(([k, val]) => gl.texParameteri(gl.TEXTURE_2D, k, val));
+    if (src) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([231, 237, 246, 255]));
+    return t; };
+  const items = lis.map(li => {
+    const [a, b] = (li.dataset.ar || '1/1').split('/').map(Number);
+    const it = {li, ar: a / (b || 1), href: (li.querySelector('a') || {}).href, tex: mkTex(null), fade: 0, ready: false};
+    if (li.dataset.stub) { gl.bindTexture(gl.TEXTURE_2D, it.tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, stubTexture(li.dataset.stub, li.dataset.ar)); it.ready = true; }
+    else { const im = new Image(); im.crossOrigin = 'anonymous'; im.decoding = 'async'; im.onload = () => { gl.bindTexture(gl.TEXTURE_2D, it.tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im); it.ready = true; };
+      im.src = li.querySelector('img').getAttribute('src'); }
+    return it;
+  });
+
+  const S = {O: 0, vel: 0, W: 0, H: 0, dpr: 1, on: false, drag: null, last: performance.now()};
+  function size(){
+    const vw = stage.clientWidth, vh = stage.clientHeight, mob = innerWidth < 768;
+    S.dpr = Math.min(2, devicePixelRatio || 1); S.W = vw; S.H = vh;
+    cv.width = Math.round(vw * S.dpr); cv.height = Math.round(vh * S.dpr);
+    S.h = mob ? Math.min(vh * .4, vw * .68) : Math.min(vh * .54, vw * .27);
+    S.R = vw * (mob ? .62 : .6);
+    S.band = vh * (mob ? .58 : .55);
+    S.gap = mob ? 12 : 26;
+    let s = 0; items.forEach(it => { it.w = S.h * it.ar; it.c = s + it.w / 2; s += it.w + S.gap; }); S.L = s;
+    /* заголовок уходит под фотографии: низ букв перекрыт верхом ленты */
+    const st = stage.offsetTop, th = title.offsetHeight;
+    title.style.setProperty('--ty', Math.max(st - th * .35, st + S.band - S.h / 2 - th * (mob ? .97 : .8)) + 'px');
+  }
+  const rel = it => { const L = S.L; let r = it.c - S.O; r = ((r + L / 2) % L + L) % L - L / 2; return r; };
+  function draw(now){
+    const dt = Math.min(48, now - S.last); S.last = now;
+    if (!S.drag) { S.O += S.vel * dt / 16 + (dt / 16) * .45; S.vel *= Math.pow(.93, dt / 16); }
+    gl.viewport(0, 0, cv.width, cv.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform2f(U.uView, S.W, S.H); gl.uniform1f(U.uR, S.R); gl.uniform1f(U.uBand, S.band); gl.uniform1f(U.uPivot, .86);
+    gl.uniform1f(U.uH, S.h); gl.uniform1f(U.uRad, 14); gl.uniform1f(U.uA0, .3); gl.uniform1f(U.uA1, .9);
+    let best = 0, bd = 1e9;
+    items.forEach((it, i) => {
+      const r = rel(it); if (Math.abs(r) - it.w / 2 > S.R * 1.42) return;
+      if (Math.abs(r) < bd) { bd = Math.abs(r); best = i; }
+      if (it.ready) it.fade = Math.min(1, it.fade + dt / 400);
+      gl.bindTexture(gl.TEXTURE_2D, it.tex);
+      gl.uniform1f(U.uC, r); gl.uniform1f(U.uW, it.w); gl.uniform1f(U.uFade, .25 + .75 * it.fade);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, (SEG + 1) * 2);
+    });
+    if (cnt) { const t = String(best + 1); if (cnt.textContent !== t) cnt.textContent = t; }
+    if (S.on) requestAnimationFrame(draw);
+  }
+  /* какой кадр под курсором: обратное преобразование угла */
+  function pick(cx, cy){
+    const r = stage.getBoundingClientRect(), x = cx - r.left - S.W / 2, a = Math.atan(x / S.R), s = a * S.R, k = 1 / Math.cos(a);
+    const y = cy - r.top, p0 = (.86 - .5) * S.h, top = S.band + p0 + (-S.h / 2 - p0) * k, bot = S.band + p0 + (S.h / 2 - p0) * k;
+    if (y < top || y > bot) return null;
+    return items.find(it => Math.abs(rel(it) - s) <= it.w / 2) || null;
+  }
+  /* перетаскивание */
+  stage.addEventListener('pointerdown', e => { if (e.button !== 0) return; S.drag = {x: e.clientX, y: e.clientY, last: e.clientX, t: performance.now(), moved: 0, id: e.pointerId}; S.vel = 0; });
+  addEventListener('pointermove', e => {
+    if (S.drag && e.pointerId === S.drag.id) {
+      const dx = e.clientX - S.drag.last; S.drag.last = e.clientX; S.drag.moved += Math.abs(dx);
+      if (S.drag.moved > 6 && !stage.classList.contains('drag')) { stage.classList.add('drag'); try { stage.setPointerCapture(e.pointerId); } catch (err) {} }
+      S.O -= dx * 1.15; const now = performance.now(); S.vel = -dx * 1.15 * 16 / Math.max(8, now - S.drag.t) * .9; S.drag.t = now;
+    } else if (e.pointerType === 'mouse' && S.on) {
+      const it = pick(e.clientX, e.clientY);
+      if (it && it.href) stage.dataset.cursor = 'view'; else delete stage.dataset.cursor;
+    }
+  }, {passive: true});
+  const up = e => { if (!S.drag || e.pointerId !== S.drag.id) return;
+    const moved = S.drag.moved; S.drag = null; stage.classList.remove('drag');
+    if (moved < 6 && e.type === 'pointerup') { const it = pick(e.clientX, e.clientY); if (it && it.href) location.href = it.href; } };
+  addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  /* тачпад вбок листает ленту; вертикальная прокрутка страницы проходит насквозь */
+  stage.addEventListener('wheel', e => { if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) { e.preventDefault(); S.vel += e.deltaX * .12; } }, {passive: false});
+  let lastY = scrollY;
+  document.addEventListener('scroll', () => { const y = scrollY, d = y - lastY; lastY = y; if (S.on) S.vel += d * .035; }, {passive: true, capture: true});
+  stage.addEventListener('keydown', e => { if (e.key === 'ArrowRight') { S.vel += 14; e.preventDefault(); } if (e.key === 'ArrowLeft') { S.vel -= 14; e.preventDefault(); } });
+  /* рисуем только когда блок виден */
+  new IntersectionObserver(es => es.forEach(en => { const was = S.on; S.on = en.isIntersecting; if (S.on && !was) { S.last = performance.now(); requestAnimationFrame(draw); } }), {rootMargin: '100px'}).observe(sec);
+  addEventListener('resize', size);
+  size(); S.O = items[0].c - S.W * .18;
+  (document.fonts && document.fonts.ready || Promise.resolve()).then(size);
+}
+$$('.cg').forEach(Cylinder);
+
+/* ═══════════ страница «Работы»: спираль ═══════════
+   Карточки идут по спирали вокруг вертикальной оси: следующая выезжает справа снизу, текущая стоит ровно,
+   пропорции обложки не меняются. Дальние карточки размыты и тонут в фоне. */
+const tw = $('#tw');
+if (tw) {
+  const items = $$('.tw-item', tw), cards = items.map(i => $('.tw-card', i)), shades = items.map(i => $('.tw-shade', i));
+  const names = $$('.tw-name', tw), titles = $$('.tw-title', tw), details = $$('.tw-detail', tw), cur = $('.tw-cur', tw), list = $('.tw-list', tw);
+  const n = items.length; let tgt = 0, now = 0, act = -1, raf = 0;
+  const STEP = 38 * Math.PI / 180;
+  const u = () => Math.min(innerWidth, 1680) / 1440;
+  function target(){ const r = tw.getBoundingClientRect(), span = r.height - innerHeight; return clamp(-r.top / Math.max(1, span)) * (n - 1); }
+  function setActive(i){
+    if (i === act) return; act = i;
+    names.forEach((b, j) => b.classList.toggle('on', j === i));
+    titles.forEach((t, j) => t.classList.toggle('on', j === i));
+    details.forEach((t, j) => t.classList.toggle('on', j === i));
+    if (list) list.style.setProperty('--li', i);
+    if (cur) cur.textContent = i + 1;
+  }
+  function render(){
+    const k0 = u(), R = 860 * k0, DY = 215 * k0, D = 150 * k0;
+    items.forEach((it, i) => {
+      const k = i - now, ak = Math.abs(k);
+      if (k < -1.9 || k > 6.5) { it.style.visibility = 'hidden'; return; }
+      const th = k * STEP, x = R * Math.sin(th), z = R * (Math.cos(th) - 1) - D * Math.max(0, ak - 1), y = k * DY;
+      it.style.visibility = 'visible';
+      it.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,${z.toFixed(1)}px) rotateY(${(th * 180 / Math.PI).toFixed(2)}deg)`;
+      const blur = ak <= 1 ? 4.25 * ak : Math.min(14, 4.25 + 5 * (ak - 1));
+      it.style.filter = blur > .2 ? `blur(${blur.toFixed(2)}px)` : 'none';
+      it.style.opacity = k < -1 ? clamp(1 - (-k - 1) / .9).toFixed(3) : 1;
+      it.style.zIndex = Math.round(2000 + z);
+      it.style.pointerEvents = ak < .3 ? 'auto' : 'none';
+      cards[i].classList.toggle('back', Math.cos(th) < 0);
+      shades[i].style.opacity = k > 0 ? clamp((ak - .9) * .25, 0, .75).toFixed(3) : 0;
+    });
+    setActive(clamp(Math.round(now), 0, n - 1));
+  }
+  function loop(){
+    now += (tgt - now) * .1;
+    if (Math.abs(tgt - now) < .0005) now = tgt;
+    render();
+    raf = now !== tgt ? requestAnimationFrame(loop) : 0;
+  }
+  const kick = () => { if (innerWidth < 900) { items.forEach(i => { i.style.cssText = ''; }); setActive(0); return; }
+    tgt = reduced ? Math.round(target()) : target(); if (reduced) { now = tgt; render(); return; } if (!raf) raf = requestAnimationFrame(loop); };
+  document.addEventListener('scroll', kick, {passive: true, capture: true});
+  addEventListener('resize', () => { render(); kick(); });
+  names.forEach((b, i) => b.addEventListener('click', () => {
+    const r = tw.getBoundingClientRect(), y = scrollY + r.top + (r.height - innerHeight) * (n > 1 ? i / (n - 1) : 0);
+    scrollTo({top: y + 2, behavior: reduced ? 'auto' : 'smooth'});
+  }));
+  tgt = now = target(); render(); kick();
+}
+
+/* ═══════════ пиксельные надписи (тот же приём, что на первом экране) ═══════════
+   data-px="текст": надпись из мелких сегментов на всю ширину (подвал).
+   data-px-sets="А|Б|В": знаки по очереди перетекают друг в друга (контакты).
+   Курсор раздвигает сегменты. */
+function Pixels(cv){
+  const ctx = cv.getContext('2d'), sets = cv.dataset.pxSets ? cv.dataset.pxSets.split('|') : null, word = cv.dataset.px;
+  const P = {on: false, mx: -1e4, my: -1e4};
+  function size(){
+    const dpr = Math.min(2, devicePixelRatio || 1), W = cv.getBoundingClientRect().width || cv.parentElement.clientWidth, mob = innerWidth < 768;
+    const cs = mob ? 5 : (sets ? 9 : 7); P.cs = cs;
+    let H;
+    if (word) { /* высота по самой надписи */
+      const t = document.createElement('canvas').getContext('2d'); t.font = `500 100px ${fam()}`; const w = t.measureText(word).width;
+      P.fs = 100 * W / w * .995; H = Math.ceil(P.fs * .76); cv.style.height = H + 'px';
+    } else H = cv.clientHeight;
+    P.W = W; P.H = H; cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const cols = Math.ceil(W / cs), rows = Math.ceil(H / cs); P.cols = cols; P.rows = rows;
+    const o = document.createElement('canvas'); o.width = cols; o.height = rows; const oc = o.getContext('2d', {willReadFrequently: true});
+    const mask = txt => { oc.clearRect(0, 0, cols, rows); oc.fillStyle = '#000'; oc.textBaseline = 'alphabetic';
+      if (word) { oc.textAlign = 'left'; oc.font = `500 ${P.fs / cs}px ${fam()}`; oc.fillText(txt, 0, rows * .985); }
+      else { oc.textAlign = 'center'; let fs = rows * (mob ? .26 : .4); oc.font = `500 ${fs}px ${fam()}`;
+        const w = oc.measureText(txt).width; if (w > cols * .9) { fs *= cols * .9 / w; oc.font = `500 ${fs}px ${fam()}`; }
+        oc.fillText(txt, cols / 2, rows * (mob ? .36 : .44)); }
+      const d = oc.getImageData(0, 0, cols, rows).data, m = new Uint8Array(cols * rows); for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 110 ? 1 : 0; return m; };
+    P.masks = (sets || [word]).map(mask);
+    P.th = new Float32Array(cols * rows).map(() => Math.random());
+    P.cur = 0; P.t0 = performance.now(); P.ox = new Float32Array(cols * rows); P.oy = new Float32Array(cols * rows);
+    draw(performance.now(), true);
+  }
+  function draw(now, once){
+    const {cs, cols, rows} = P; ctx.clearRect(0, 0, P.W, P.H);
+    const hold = 2600, morph = 800;
+    if (sets && !reduced && now - P.t0 > hold + morph) { P.cur = (P.cur + 1) % P.masks.length; P.t0 = now; }
+    const m = sets && !reduced ? clamp((now - P.t0 - hold) / morph) : 0, a = P.masks[P.cur], b = P.masks[(P.cur + 1) % P.masks.length];
+    const sw = Math.max(2, cs * .42), shh = Math.max(3, cs * .72), R = cs * 9, R2 = R * R;
+    ctx.fillStyle = 'rgba(90,130,255,.88)';
+    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+      const i = y * cols + x, on = P.th[i] < m ? b[i] : a[i]; if (!on) continue;
+      const px = x * cs, py = y * cs, dx = px - P.mx, dy = py - P.my, d2 = dx * dx + dy * dy;
+      let tx = 0, ty = 0; if (d2 < R2) { const d = Math.sqrt(d2) || 1, f = (1 - d / R) * cs * 2.6; tx = dx / d * f; ty = dy / d * f; }
+      P.ox[i] += (tx - P.ox[i]) * .18; P.oy[i] += (ty - P.oy[i]) * .18;
+      if (!reduced && !once && Math.random() < .012) continue;
+      ctx.fillRect(px + 1 + P.ox[i], py + 1 + P.oy[i], sw, shh);
+    }
+    if (P.on && !once && !reduced) requestAnimationFrame(draw);
+  }
+  cv.parentElement.addEventListener('pointermove', e => { const r = cv.getBoundingClientRect(); P.mx = e.clientX - r.left; P.my = e.clientY - r.top; }, {passive: true});
+  cv.parentElement.addEventListener('pointerleave', () => { P.mx = P.my = -1e4; });
+  new IntersectionObserver(es => es.forEach(en => { const was = P.on; P.on = en.isIntersecting; if (P.on && !was && !reduced) requestAnimationFrame(draw); })).observe(cv);
+  let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(size, 150); });
+  (document.fonts && document.fonts.ready || Promise.resolve()).then(size);
+}
+$$('.px-canvas').forEach(Pixels);
+
+/* ═══════════ первый экран: финал анимации — пиксельное «Бренд-дизайнер» ═══════════
+   Слово из сегментов, как надпись в подвале: шире экрана, обрезано по краям, текст и кнопки лежат поверх.
+   Масштаб и прозрачность берём из анимации v12 (--s, --o на .hx-word), поэтому весь путь анимации прежний. */
+(function heroPixels(){
+  const hx = $('.hx'), stage = $('.hx-stage'), word = $('.hx-word'), info = $('.hx-info'), line = $('.hx-line');
+  if (!hx || !stage || !word) return;
+  const cv = document.createElement('canvas'); cv.className = 'hx-px'; cv.setAttribute('aria-hidden', 'true');
+  stage.insertBefore(cv, info || null); hx.classList.add('hx--px');
+  const ctx = cv.getContext('2d'), P = {mx: -1e4, my: -1e4};
+  function size(){
+    const dpr = Math.min(2, devicePixelRatio || 1), W = stage.clientWidth, H = stage.clientHeight, mob = innerWidth < 768;
+    P.W = W; P.H = H; P.dpr = dpr; cv.width = W * dpr; cv.height = H * dpr;
+    const cs = mob ? 4 : 12; P.cs = cs;
+    const lines = ['Бренд-', 'дизайнер'];
+    const t = document.createElement('canvas').getContext('2d'); t.font = `500 100px ${fam()}`; t.letterSpacing = '-5px';
+    const w100 = Math.max(...lines.map(l => t.measureText(l).width));
+    const sr = stage.getBoundingClientRect(), ir = info ? info.getBoundingClientRect() : {top: H * .8 + sr.top, height: 0};
+    const infoTop = ir.top - sr.top, ov = mob ? .12 : .1;
+    /* шире экрана: края слова уходят за рамку; на низком экране слово ограничено по высоте, чтобы не залезать под шапку */
+    const fsMax = (infoTop - 84) / (.92 + .74 - ov);
+    const fs = Math.min(100 * W * (mob ? 1.1 : 1.08) / w100, fsMax), target = fs * w100 / 100, lh = fs * .92;
+    /* поле маски чуть шире слова, чтобы на малом масштабе слово было целым */
+    const cols = Math.ceil(target * 1.06 / cs), rows = Math.ceil((lh * lines.length + fs * .3) / cs);
+    P.cols = cols; P.rows = rows; P.ow = cols * cs; P.oh = rows * cs;
+    const o = document.createElement('canvas'); o.width = cols; o.height = rows; const oc = o.getContext('2d', {willReadFrequently: true});
+    oc.font = `500 ${fs / cs}px ${fam()}`; oc.letterSpacing = (-.05 * fs / cs) + 'px'; oc.textAlign = 'left'; oc.textBaseline = 'alphabetic'; oc.fillStyle = '#000';
+    const base0 = (fs * .78) / cs; const lx = (cols - target / cs) / 2; lines.forEach((l, i) => oc.fillText(l, lx, base0 + i * lh / cs));
+    const d = oc.getImageData(0, 0, cols, rows).data; P.m = new Uint8Array(cols * rows); for (let i = 0; i < P.m.length; i++) P.m[i] = d[i * 4 + 3] > 110 ? 1 : 0;
+    P.ox = new Float32Array(cols * rows); P.oy = new Float32Array(cols * rows);
+    /* финальное место: низ букв заходит под имя, описание и кнопки */
+    const lastBase = base0 * cs + (lines.length - 1) * lh;
+    P.cy1 = (infoTop + fs * ov) - lastBase + P.oh / 2;
+    P.cy0 = H * (mob ? .38 : .46);
+    const lw = line ? line.getBoundingClientRect().width : 200;
+    P.s0 = Math.min(.2, lw / target); P.s0v = Math.min(.2, lw / (innerWidth * (mob ? .9 : .84)));
+  }
+  function draw(){
+    requestAnimationFrame(draw);
+    const r = hx.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight) return;
+    const {cs, cols, rows, W, H, dpr} = P; if (!cols) return;
+    const sv = reduced ? 1 : parseFloat(word.style.getPropertyValue('--s')) || P.s0v, o = reduced ? 1 : parseFloat(word.style.getPropertyValue('--o')) || 0;
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height); if (o <= .005) return;
+    const g = clamp((sv - P.s0v) / (1 - P.s0v)), s = P.s0 + (1 - P.s0) * g;
+    const cx = W / 2, cy = P.cy0 + (P.cy1 - P.cy0) * g;
+    ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * cx, dpr * cy); ctx.globalAlpha = o;
+    const x0 = -P.ow / 2, y0 = -P.oh / 2, mx = (P.mx - cx) / s, my = (P.my - cy) / s;
+    const sw = Math.max(2, cs * .42), shh = Math.max(3, cs * .72), R = cs * 10, R2 = R * R, live = g > .9;
+    ctx.fillStyle = 'rgba(90,130,255,.92)';
+    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+      const i = y * cols + x; if (!P.m[i]) continue;
+      const px = x0 + x * cs, py = y0 + y * cs;
+      let tx = 0, ty = 0;
+      if (live) { const dx = px - mx, dy = py - my, d2 = dx * dx + dy * dy; if (d2 < R2) { const d = Math.sqrt(d2) || 1, f = (1 - d / R) * cs * 2.8; tx = dx / d * f; ty = dy / d * f; } }
+      P.ox[i] += (tx - P.ox[i]) * .18; P.oy[i] += (ty - P.oy[i]) * .18;
+      if (!reduced && Math.random() < .01) continue;
+      ctx.fillRect(px + 1 + P.ox[i], py + 1 + P.oy[i], sw, shh);
+    }
+    ctx.globalAlpha = 1;
+  }
+  stage.addEventListener('pointermove', e => { const r = stage.getBoundingClientRect(); P.mx = e.clientX - r.left; P.my = e.clientY - r.top; }, {passive: true});
+  stage.addEventListener('pointerleave', () => { P.mx = P.my = -1e4; });
+  let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(size, 160); });
+  (document.fonts && document.fonts.ready || Promise.resolve()).then(() => { size(); requestAnimationFrame(draw); });
+})();
 })();
