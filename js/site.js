@@ -427,7 +427,7 @@ $$('[data-scramble]').forEach(el => {
 });
 
 /* ═══════ первый экран ═══════ */
-const hx = $('.hx');
+const hx = null; /* первый экран теперь в v13.js: ролик по времени, без привязки к прокрутке */
 const H = {};
 if (hx) {
   H.stage = $('.hx-stage', hx); H.cv = $('.hx-glyphs', hx); H.ctx = H.cv.getContext('2d');
@@ -857,68 +857,109 @@ function Pixels(cv){
 }
 $$('.px-canvas').forEach(Pixels);
 
-/* ═══════════ первый экран: финал анимации — пиксельное «Бренд-дизайнер» ═══════════
-   Слово из сегментов, как надпись в подвале: шире экрана, обрезано по краям, текст и кнопки лежат поверх.
-   Масштаб и прозрачность берём из анимации v12 (--s, --o на .hx-word), поэтому весь путь анимации прежний. */
-(function heroPixels(){
-  const hx = $('.hx'), stage = $('.hx-stage'), word = $('.hx-word'), info = $('.hx-info'), line = $('.hx-line');
-  if (!hx || !stage || !word) return;
+/* ═══════════ первый экран: ролик, а не прокрутка ═══════════
+   Экран высотой в окно, прокрутку не держит. При заходе анимация проигрывается сама один раз:
+   пиксельные знаки перетекают друг в друга → рассыпаются → сегменты слетаются в «Бренд-дизайнер».
+   Дальше слово стоит и разбегается от курсора, как надпись в подвале. */
+(function heroFilm(){
+  const hx = $('.hx'), stage = $('.hx-stage'), info = $('.hx-info');
+  if (!hx || !stage) return;
   const cv = document.createElement('canvas'); cv.className = 'hx-px'; cv.setAttribute('aria-hidden', 'true');
-  stage.insertBefore(cv, info || null); hx.classList.add('hx--px');
+  stage.insertBefore(cv, info || null); hx.classList.add('hx--px', 'hx--film');
+  setTimeout(() => hx.classList.add('ready'), 300);
   const ctx = cv.getContext('2d'), P = {mx: -1e4, my: -1e4};
+  const SETS = [['®', 'Аа', '©'], ['{', 'Б', '}'], ['+', '1', '*']];
+  /* таймлайн, мс */
+  const HOLD = 1100, MORPH = 550, GL = SETS.length * HOLD + (SETS.length - 1) * MORPH; /* знаки */
+  const SCAT = 900, GATHER = 1700, END = GL + SCAT + GATHER;                          /* рассыпаются → собираются */
+  let t0 = null;
+  const easeOut = t => 1 - Math.pow(1 - t, 3), easeIO = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  function maskOf(cols, rows, draw){
+    const o = document.createElement('canvas'); o.width = cols; o.height = rows; const oc = o.getContext('2d', {willReadFrequently: true});
+    oc.fillStyle = '#000'; draw(oc);
+    const d = oc.getImageData(0, 0, cols, rows).data, m = []; for (let i = 0; i < cols * rows; i++) if (d[i * 4 + 3] > 110) m.push(i); return m;
+  }
   function size(){
     const dpr = Math.min(2, devicePixelRatio || 1), W = stage.clientWidth, H = stage.clientHeight, mob = innerWidth < 768;
     P.W = W; P.H = H; P.dpr = dpr; cv.width = W * dpr; cv.height = H * dpr;
+    /* слово */
     const cs = mob ? 4 : 12; P.cs = cs;
     const lines = ['Бренд-', 'дизайнер'];
     const t = document.createElement('canvas').getContext('2d'); t.font = `500 100px ${fam()}`; t.letterSpacing = '-5px';
     const w100 = Math.max(...lines.map(l => t.measureText(l).width));
-    const sr = stage.getBoundingClientRect(), ir = info ? info.getBoundingClientRect() : {top: H * .8 + sr.top, height: 0};
+    const sr = stage.getBoundingClientRect(), ir = info ? info.getBoundingClientRect() : {top: H * .8 + sr.top};
     const infoTop = ir.top - sr.top, ov = mob ? .12 : .1;
-    /* шире экрана: края слова уходят за рамку; на низком экране слово ограничено по высоте, чтобы не залезать под шапку */
     const fsMax = (infoTop - 84) / (.92 + .74 - ov);
     const fs = Math.min(100 * W * (mob ? 1.1 : 1.08) / w100, fsMax), target = fs * w100 / 100, lh = fs * .92;
-    /* поле маски чуть шире слова, чтобы на малом масштабе слово было целым */
-    const cols = Math.ceil(target * 1.06 / cs), rows = Math.ceil((lh * lines.length + fs * .3) / cs);
-    P.cols = cols; P.rows = rows; P.ow = cols * cs; P.oh = rows * cs;
-    const o = document.createElement('canvas'); o.width = cols; o.height = rows; const oc = o.getContext('2d', {willReadFrequently: true});
-    oc.font = `500 ${fs / cs}px ${fam()}`; oc.letterSpacing = (-.05 * fs / cs) + 'px'; oc.textAlign = 'left'; oc.textBaseline = 'alphabetic'; oc.fillStyle = '#000';
-    const base0 = (fs * .78) / cs; const lx = (cols - target / cs) / 2; lines.forEach((l, i) => oc.fillText(l, lx, base0 + i * lh / cs));
-    const d = oc.getImageData(0, 0, cols, rows).data; P.m = new Uint8Array(cols * rows); for (let i = 0; i < P.m.length; i++) P.m[i] = d[i * 4 + 3] > 110 ? 1 : 0;
-    P.ox = new Float32Array(cols * rows); P.oy = new Float32Array(cols * rows);
-    /* финальное место: низ букв заходит под имя, описание и кнопки */
-    const lastBase = base0 * cs + (lines.length - 1) * lh;
-    P.cy1 = (infoTop + fs * ov) - lastBase + P.oh / 2;
-    P.cy0 = H * (mob ? .38 : .46);
-    const lw = line ? line.getBoundingClientRect().width : 200;
-    P.s0 = Math.min(.2, lw / target); P.s0v = Math.min(.2, lw / (innerWidth * (mob ? .9 : .84)));
+    const lastBase = infoTop + fs * ov, base0 = lastBase - lh;
+    const cols = Math.ceil(W / cs) + 1, rows = Math.ceil(H / cs) + 1;
+    const lx = (W - target) / 2;
+    const word = maskOf(cols, rows, oc => { oc.font = `500 ${fs / cs}px ${fam()}`; oc.letterSpacing = (-.05 * fs / cs) + 'px'; oc.textBaseline = 'alphabetic';
+      lines.forEach((l, i) => oc.fillText(l, lx / cs, (base0 + i * lh) / cs)); });
+    P.n = word.length; P.ex = new Float32Array(P.n); P.ey = new Float32Array(P.n);
+    word.forEach((c, k) => { P.ex[k] = (c % cols) * cs; P.ey[k] = Math.floor(c / cols) * cs; });
+    P.ox = new Float32Array(P.n); P.oy = new Float32Array(P.n);
+    /* знаки: своя сетка помельче */
+    const gs = mob ? 7 : 9; P.gs = gs; const gc = Math.ceil(W / gs), gr = Math.ceil(H / gs); P.gc = gc;
+    P.glyphs = SETS.map(set => maskOf(gc, gr, oc => { oc.textAlign = 'center'; oc.textBaseline = 'middle';
+      const list = mob ? [set[1]] : set, sz = mob ? Math.min(gr * .42, gc * .9) : Math.min(gr * .7, gc * .3);
+      oc.font = `500 ${sz}px ${fam()}`; const ww = Math.max(...list.map(g => oc.measureText(g).width)), lim = mob ? gc * .8 : gc * .26; if (ww > lim) oc.font = `500 ${sz * lim / ww}px ${fam()}`; list.forEach((g, i) => oc.fillText(g, mob ? gc / 2 : gc * (.2 + .3 * i), gr * (mob ? .4 : .44))); }));
+    P.gsets = P.glyphs.map(m => new Set(m));
+    P.th = new Float32Array(gc * gr).map(() => Math.random());
+    /* путь каждого сегмента слова: откуда (клетка последнего знака) → куда разлетелся → место в слове */
+    const last = P.glyphs[P.glyphs.length - 1];
+    P.sx = new Float32Array(P.n); P.sy = new Float32Array(P.n); P.fx = new Float32Array(P.n); P.fy = new Float32Array(P.n); P.dl = new Float32Array(P.n);
+    const R = Math.max(W, H) * .55;
+    for (let k = 0; k < P.n; k++) {
+      const c = last[(Math.random() * last.length) | 0]; P.sx[k] = (c % gc) * gs; P.sy[k] = Math.floor(c / gc) * gs;
+      const a = Math.random() * Math.PI * 2, r = R * (.35 + Math.random() * .65);
+      P.fx[k] = P.sx[k] + Math.cos(a) * r; P.fy[k] = P.sy[k] + Math.sin(a) * r * .7;
+      P.dl[k] = Math.random() * .35;
+    }
   }
-  function draw(){
+  function rect(x, y, cs){ ctx.fillRect(x + 1, y + 1, Math.max(2, cs * .42), Math.max(3, cs * .72)); }
+  function draw(now){
     requestAnimationFrame(draw);
+    if (!P.n) return;
     const r = hx.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight) return;
-    const {cs, cols, rows, W, H, dpr} = P; if (!cols) return;
-    const sv = reduced ? 1 : parseFloat(word.style.getPropertyValue('--s')) || P.s0v, o = reduced ? 1 : parseFloat(word.style.getPropertyValue('--o')) || 0;
-    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height); if (o <= .005) return;
-    const g = clamp((sv - P.s0v) / (1 - P.s0v)), s = P.s0 + (1 - P.s0) * g;
-    const cx = W / 2, cy = P.cy0 + (P.cy1 - P.cy0) * g;
-    ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * cx, dpr * cy); ctx.globalAlpha = o;
-    const x0 = -P.ow / 2, y0 = -P.oh / 2, mx = (P.mx - cx) / s, my = (P.my - cy) / s;
-    const sw = Math.max(2, cs * .42), shh = Math.max(3, cs * .72), R = cs * 10, R2 = R * R, live = g > .9;
+    if (t0 == null) t0 = now;
+    const t = reduced ? END : now - t0, {dpr} = P;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, P.W, P.H);
     ctx.fillStyle = 'rgba(90,130,255,.92)';
-    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
-      const i = y * cols + x; if (!P.m[i]) continue;
-      const px = x0 + x * cs, py = y0 + y * cs;
-      let tx = 0, ty = 0;
-      if (live) { const dx = px - mx, dy = py - my, d2 = dx * dx + dy * dy; if (d2 < R2) { const d = Math.sqrt(d2) || 1, f = (1 - d / R) * cs * 2.8; tx = dx / d * f; ty = dy / d * f; } }
-      P.ox[i] += (tx - P.ox[i]) * .18; P.oy[i] += (ty - P.oy[i]) * .18;
-      if (!reduced && Math.random() < .01) continue;
-      ctx.fillRect(px + 1 + P.ox[i], py + 1 + P.oy[i], sw, shh);
+    if (t < GL) { /* 1. знаки перетекают друг в друга */
+      const step = HOLD + MORPH, i = Math.min(SETS.length - 1, Math.floor(t / step)), local = t - i * step;
+      const m = i < SETS.length - 1 ? clamp((local - HOLD) / MORPH) : 0, a = P.gsets[i], b = P.gsets[Math.min(SETS.length - 1, i + 1)];
+      const cells = m > 0 ? new Set([...P.glyphs[i], ...P.glyphs[i + 1]]) : P.glyphs[i];
+      ctx.globalAlpha = clamp(t / 400);
+      for (const c of cells) { const on = P.th[c] < m ? b.has(c) : a.has(c); if (!on || Math.random() < .012) continue; rect((c % P.gc) * P.gs, Math.floor(c / P.gc) * P.gs, P.gs); }
+      ctx.globalAlpha = 1; return;
+    }
+    const live = t >= END, mx = P.mx, my = P.my, R2 = (P.cs * 10) ** 2;
+    for (let k = 0; k < P.n; k++) {
+      let x, y, cs;
+      if (t < GL + SCAT) { /* 2. рассыпаются */
+        const q = easeOut(clamp((t - GL) / SCAT)); x = P.sx[k] + (P.fx[k] - P.sx[k]) * q; y = P.sy[k] + (P.fy[k] - P.sy[k]) * q; cs = P.gs;
+        ctx.globalAlpha = 1 - q * .55;
+      } else { /* 3. слетаются в слово, с небольшим разбросом по времени */
+        const q = easeIO(clamp(((t - GL - SCAT) / GATHER - P.dl[k] * .5) / (1 - .35 * .5)));
+        x = P.fx[k] + (P.ex[k] - P.fx[k]) * q; y = P.fy[k] + (P.ey[k] - P.fy[k]) * q; cs = P.gs + (P.cs - P.gs) * q;
+        ctx.globalAlpha = .45 + .55 * q;
+      }
+      if (live) { /* 4. финал: разбегаются от курсора */
+        const dx = x - mx, dy = y - my, d2 = dx * dx + dy * dy; let tx = 0, ty = 0;
+        if (d2 < R2) { const d = Math.sqrt(d2) || 1, f = (1 - d / Math.sqrt(R2)) * P.cs * 2.8; tx = dx / d * f; ty = dy / d * f; }
+        P.ox[k] += (tx - P.ox[k]) * .18; P.oy[k] += (ty - P.oy[k]) * .18; x += P.ox[k]; y += P.oy[k];
+        if (!reduced && Math.random() < .008) continue;
+      }
+      rect(x, y, cs);
     }
     ctx.globalAlpha = 1;
   }
   stage.addEventListener('pointermove', e => { const r = stage.getBoundingClientRect(); P.mx = e.clientX - r.left; P.my = e.clientY - r.top; }, {passive: true});
   stage.addEventListener('pointerleave', () => { P.mx = P.my = -1e4; });
-  let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(size, 160); });
+  let lw = innerWidth, rt;
+  /* на телефоне resize прилетает от панели браузера при прокрутке: пересчитываем только при смене ширины */
+  addEventListener('resize', () => { if (innerWidth === lw) return; lw = innerWidth; clearTimeout(rt); rt = setTimeout(size, 160); });
   (document.fonts && document.fonts.ready || Promise.resolve()).then(() => { size(); requestAnimationFrame(draw); });
 })();
 })();
