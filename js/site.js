@@ -366,3 +366,205 @@ addEventListener('resize', sizeGal);
 addEventListener('load', sizeGal);
 sizeGal(); onScroll();
 })();
+
+/* v12: время в шапке, меню-панель, печать заголовков, первый экран со знаками, галерея-цилиндр, сцена работ, лента визуалов. */
+(() => {
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const fine = matchMedia('(hover: hover) and (pointer: fine)').matches;
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const ease = t => 1 - Math.pow(1 - t, 3);
+const marginPx = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--margin')) || 16;
+
+/* закреплённая сцена: прогресс 0…1; если обёртка Тильды ломает sticky, держим сцену скриптом */
+function pin(sec, stage){
+  const r = sec.getBoundingClientRect(), vh = innerHeight;
+  if (!stage._emu && r.top < -4 && r.bottom > vh + 4 && stage.getBoundingClientRect().top < -4 && getComputedStyle(stage).position === 'sticky') { stage._emu = true; stage.style.position = 'relative'; }
+  if (stage._emu) stage.style.transform = `translate3d(0,${Math.min(Math.max(-r.top, 0), Math.max(0, r.height - vh)).toFixed(1)}px,0)`;
+  return {p: clamp(-r.top / Math.max(1, r.height - vh)), vis: r.bottom > 0 && r.top < vh};
+}
+
+/* ── время в шапке ── */
+$$('.hdr-time').forEach(el => {
+  const b = $('b', el), f = new Intl.DateTimeFormat('ru-RU', {timeZone: el.dataset.tz || 'Asia/Yekaterinburg', hour: '2-digit', minute: '2-digit'});
+  const t = () => { b.textContent = f.format(new Date()); }; t(); setInterval(t, 10000);
+});
+
+/* ── меню: закрыть по клику мимо и по Esc ── */
+const closeMenu = () => { document.body.classList.remove('menu-open'); const b = $('#burger'); if (b) b.setAttribute('aria-expanded', 'false'); };
+document.addEventListener('click', e => { if (document.body.classList.contains('menu-open') && !e.target.closest('#menu, #burger')) closeMenu(); });
+addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
+
+/* ── заголовки печатаются по буквам ── */
+const typeEls = $$('[data-type]');
+typeEls.forEach(el => {
+  const walk = n => [...n.childNodes].forEach(c => {
+    if (c.nodeType === 3) { const frag = document.createDocumentFragment();
+      [...c.textContent].forEach(ch => { if (/\s/.test(ch)) frag.appendChild(document.createTextNode(ch)); else { const s = document.createElement('span'); s.className = 'ch'; s.textContent = ch; frag.appendChild(s); } });
+      c.replaceWith(frag); }
+    else if (c.nodeType === 1) walk(c); });
+  if (!reduced) walk(el);
+});
+const typeIO = new IntersectionObserver(es => es.forEach(e => { if (!e.isIntersecting) return; typeIO.unobserve(e.target); typeOut(e.target); }), {threshold: .6});
+function typeOut(el){
+  const chs = $$('.ch', el), caret = document.createElement('span'); caret.className = 'caret'; caret.setAttribute('aria-hidden', 'true');
+  let i = 0; const step = Math.max(28, Math.min(70, 900 / chs.length));
+  const next = () => { if (i < chs.length) { chs[i].classList.add('on'); chs[i].after(caret); i++; setTimeout(next, step + Math.random() * step * .8); }
+    else setTimeout(() => { caret.classList.add('off'); setTimeout(() => caret.remove(), 600); }, 1400); };
+  next();
+}
+if (!reduced) typeEls.forEach(el => typeIO.observe(el));
+
+/* ── строка, которая «настраивается» из случайных букв ── */
+const ABC = 'АБВГДЕЖЗИКЛМНОПРСТУФХЦЧШЭЮЯ0123456789+*/&';
+$$('[data-scramble]').forEach(el => {
+  if (reduced) return;
+  const txt = el.textContent, n = txt.length, t0 = performance.now(), dur = 1300;
+  (function f(now){ const k = clamp((now - t0) / dur), done = Math.floor(k * n);
+    el.textContent = [...txt].map((c, i) => i < done || c === ' ' || c === ',' ? c : ABC[(Math.random() * ABC.length) | 0]).join('');
+    if (k < 1) requestAnimationFrame(f); else el.textContent = txt; })(t0);
+});
+
+/* ═══════ первый экран ═══════ */
+const hx = $('.hx');
+const H = {};
+if (hx) {
+  H.stage = $('.hx-stage', hx); H.cv = $('.hx-glyphs', hx); H.ctx = H.cv.getContext('2d');
+  H.word = $('.hx-word', hx); H.front = $('.hx-front', hx); H.line = $('.hx-line', hx); H.br = $('.hx-br', hx);
+  const turn = document.createElement('span'); turn.className = 'hx-turn';
+  const d3 = $('.hx-3d', hx); turn.appendChild(d3); turn.appendChild(H.front); H.word.appendChild(turn); H.turn = turn;
+  const N = innerWidth < 768 ? 14 : 22;
+  for (let k = N; k >= 1; k--) { const l = document.createElement('span'); l.className = 'hx-l'; l.style.setProperty('--i', k); l.innerHTML = H.front.innerHTML; d3.appendChild(l); }
+  H.mx = .5; H.my = .5; H.tx = .5; H.ty = .5;
+  if (fine) addEventListener('pointermove', e => { H.tx = e.clientX / innerWidth; H.ty = e.clientY / innerHeight; }, {passive: true});
+  if (reduced) hx.classList.add('hx--static');
+  setTimeout(() => hx.classList.add('ready'), 300);
+}
+const SETS = [['®', 'Аа', '©'], ['{', 'Б', '}'], ['+', '1', '*'], ['/', '&', '/']];
+function sizeHero(){
+  if (!hx) return;
+  const vw = innerWidth, vh = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
+  /* слово: при масштабе 1 занимает почти всю ширину, но не весь экран */
+  H.word.style.fontSize = '100px'; H.word.style.setProperty('--s', 1);
+  const w = Math.max(...$$(vw < 768 ? '.hx-front > span' : '.hx-front', hx).map(s => s.getBoundingClientRect().width)) || 1;
+  const fs = 100 * vw * (vw < 768 ? .9 : .84) / w; H.word.style.fontSize = fs.toFixed(1) + 'px';
+  H.s0 = Math.min(.2, (H.line.getBoundingClientRect().width || 200) / (vw * .84));
+  /* знаки из мелких сегментов */
+  const cs = vw < 768 ? 7 : 9; H.cs = cs; H.W = H.stage.clientWidth; H.Hh = H.stage.clientHeight;
+  H.cv.width = H.W * dpr; H.cv.height = H.Hh * dpr; H.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const cols = Math.ceil(H.W / cs), rows = Math.ceil(H.Hh / cs); H.cols = cols; H.rows = rows;
+  const o = document.createElement('canvas'); o.width = cols; o.height = rows; const oc = o.getContext('2d', {willReadFrequently: true});
+  const fam = getComputedStyle(document.body).fontFamily;
+  H.masks = SETS.map(set => { oc.clearRect(0, 0, cols, rows); oc.fillStyle = '#000'; oc.textAlign = 'center'; oc.textBaseline = 'middle';
+    const mob = vw < 768, list = mob ? [set[1]] : set, size = mob ? Math.min(rows * .5, cols * .9) : Math.min(rows * .78, cols * .3);
+    oc.font = `500 ${size}px ${fam}`;
+    list.forEach((g, i) => { const x = mob ? cols / 2 : cols * (.2 + .3 * i); oc.fillText(g, x, rows * (mob ? .4 : .47)); });
+    const d = oc.getImageData(0, 0, cols, rows).data, m = new Uint8Array(cols * rows); for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 110 ? 1 : 0; return m; });
+  H.th = new Float32Array(cols * rows).map(() => Math.random());
+  H.dx = new Float32Array(cols * rows).map(() => (Math.random() - .5) * 2);
+  H.dy = new Float32Array(cols * rows).map(() => (Math.random() - .5) * 2);
+  H.cur = 0; H.t0 = performance.now();
+}
+function drawGlyphs(now, p){
+  const c = H.ctx, cs = H.cs, cols = H.cols, rows = H.rows; c.clearRect(0, 0, H.W, H.Hh);
+  const ga = reduced ? .9 : 1 - clamp(p / .2); if (ga <= 0) return;
+  const hold = 2200, morph = 700, el = now - H.t0;
+  if (el > hold + morph) { H.cur = (H.cur + 1) % H.masks.length; H.t0 = now; }
+  const m = clamp((now - H.t0 - hold) / morph), a = H.masks[H.cur], b = H.masks[(H.cur + 1) % H.masks.length];
+  const spread = p * 900, sw = Math.max(2, cs * .42), sh = Math.max(3, cs * .72);
+  c.fillStyle = `rgba(90,130,255,${(.85 * ga).toFixed(3)})`;
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    const i = y * cols + x, on = H.th[i] < m ? b[i] : a[i]; if (!on) continue;
+    if (!reduced && Math.random() < .015) continue; /* лёгкое мерцание */
+    c.fillRect(x * cs + 1 + H.dx[i] * spread, y * cs + 1 + H.dy[i] * spread, sw, sh);
+  }
+}
+function updHero(now){
+  if (!hx) return;
+  const {p, vis} = reduced ? {p: 1, vis: true} : pin(hx, H.stage); if (!vis) return;
+  drawGlyphs(now, reduced ? 0 : p);
+  const lo = 1 - clamp((p - .04) / .1), o = reduced ? 1 : clamp((p - .08) / .1);
+  const g = ease(clamp((p - .08) / .55)), s = reduced ? 1 : H.s0 + (1 - H.s0) * g, d = reduced ? .6 : ease(clamp((p - .25) / .5));
+  H.line.style.opacity = reduced ? 0 : lo;
+  H.br.style.opacity = p > .03 ? 0 : '';
+  H.word.style.setProperty('--s', s.toFixed(4)); H.word.style.setProperty('--o', o.toFixed(3));
+  H.mx += (H.tx - H.mx) * .06; H.my += (H.ty - H.my) * .06;
+  const wob = fine ? 0 : Math.sin(now / 1400) * .25;
+  H.word.style.setProperty('--dx', (-d * 3.2).toFixed(2) + 'px'); H.word.style.setProperty('--dy', (-d * 2.4).toFixed(2) + 'px');
+  H.turn.style.setProperty('--ry', ((H.mx - .5 + wob) * 16 * d).toFixed(2) + 'deg');
+  H.turn.style.setProperty('--rx', ((.5 - H.my) * 10 * d).toFixed(2) + 'deg');
+}
+
+/* ═══════ галерея-цилиндр ═══════ */
+const cyl = $('#cyl');
+const C = {};
+if (cyl) {
+  C.stage = $('.cyl-stage', cyl); C.items = $$('.cyl-it', cyl); C.count = $('.cyl-count b', cyl);
+  if (reduced) cyl.classList.add('cyl--static');
+}
+function sizeCyl(){
+  if (!cyl || reduced) return;
+  const vw = innerWidth, vh = innerHeight, mob = vw < 768;
+  const h = mob ? Math.min(vh * .3, vw * .62) : Math.min(vh * .42, vw * .3); C.h = h; C.stage.style.setProperty('--h', h + 'px');
+  let s = 0; const gap = mob ? 12 : 20;
+  C.pos = C.items.map(it => { const [a, b] = (it.style.getPropertyValue('--ar') || '1/1').split('/').map(Number), w = h * (a / (b || 1)); const c = s + w / 2; s += w + gap; return {w, c}; });
+  C.L = s - gap; C.R = mob ? vw * 1.05 : vw * .82;
+  cyl.style.height = (vh + C.L * (mob ? .9 : .6)) + 'px';
+}
+function updCyl(){
+  if (!cyl || reduced) return;
+  const {p, vis} = pin(cyl, C.stage); if (!vis) return;
+  const S = C.pos[0].c + p * (C.pos[C.pos.length - 1].c - C.pos[0].c), R = C.R;
+  let best = 0, bd = 1e9;
+  C.items.forEach((it, i) => { const a = (C.pos[i].c - S) / R;
+    if (Math.abs(a) > 1.15) { it.style.visibility = 'hidden'; return; }
+    it.style.visibility = '';
+    const x = R * Math.sin(a), z = R * (1 - Math.cos(a)) * .32;
+    it.style.transform = `translate(-50%,-50%) translate3d(${x.toFixed(1)}px,0,${z.toFixed(1)}px) rotateY(${(-a * .7).toFixed(4)}rad)`;
+    if (Math.abs(a) < bd) { bd = Math.abs(a); best = i; } });
+  if (C.count) C.count.textContent = String(best + 1).padStart(2, '0');
+}
+
+/* ═══════ страница «Работы»: сцена ═══════ */
+const ws = $('#ws');
+const Wk = {};
+if (ws) {
+  Wk.stage = $('.ws-stage', ws); Wk.cards = $$('.ws-card', ws); Wk.infos = $$('.ws-info', ws); Wk.btns = $$('.ws-list button', ws); Wk.cur = $('.ws-cur', ws); Wk.i = -1;
+  Wk.btns.forEach((b, i) => b.addEventListener('click', () => { const r = ws.getBoundingClientRect(), y = scrollY + r.top + (r.height - innerHeight) * (i + .5) / Wk.cards.length;
+    scrollTo({top: y, behavior: reduced ? 'auto' : 'smooth'}); }));
+}
+function setWork(i){
+  if (i === Wk.i) return; Wk.i = i;
+  Wk.cards.forEach((c, j) => { c.classList.toggle('is-cur', j === i); c.classList.toggle('is-next', j === i + 1); c.classList.toggle('is-prev', j < i); });
+  Wk.infos.forEach((c, j) => c.classList.toggle('on', j === i));
+  Wk.btns.forEach((c, j) => c.classList.toggle('on', j === i));
+  if (Wk.cur) Wk.cur.textContent = i + 1;
+}
+function updWorks(){
+  if (!ws) return;
+  if (innerWidth < 900) { setWork(0); return; }
+  const {p} = pin(ws, Wk.stage); setWork(Math.min(Wk.cards.length - 1, Math.floor(p * Wk.cards.length * .999)));
+}
+
+/* ═══════ лента «Все визуалы» ═══════ */
+const zs = $('#zs');
+const Z = {};
+if (zs) { Z.stage = $('.zs-stage', zs); Z.row = $('.zs-row', zs); if (reduced) zs.classList.add('zs--static'); }
+function sizeZs(){ if (!zs || reduced) return; Z.shift = Math.max(0, Z.row.scrollWidth - innerWidth + marginPx() * 2); zs.style.height = (innerHeight + Z.shift * .65) + 'px'; }
+function updZs(){ if (!zs || reduced) return; const {p, vis} = pin(zs, Z.stage); if (!vis) return; Z.row.style.transform = `translate3d(${(-Z.shift * p).toFixed(1)}px,0,0)`; }
+
+/* ── цикл ── */
+const sizeAll = () => { sizeHero(); sizeCyl(); sizeZs(); };
+let dirty = true;
+document.addEventListener('scroll', () => { dirty = true; }, {passive: true, capture: true});
+addEventListener('resize', () => { sizeAll(); dirty = true; });
+function loop(now){
+  if (hx) updHero(now);
+  if (dirty) { updCyl(); updWorks(); updZs(); dirty = false; }
+  requestAnimationFrame(loop);
+}
+const start = () => { sizeAll(); requestAnimationFrame(loop); };
+(document.fonts && document.fonts.ready) ? document.fonts.ready.then(start) : addEventListener('load', start);
+addEventListener('load', () => { sizeAll(); dirty = true; });
+})();
