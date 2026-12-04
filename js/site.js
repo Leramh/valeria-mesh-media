@@ -334,7 +334,7 @@ const hint = $('.scroll-hint'), hero = $('.home-hero');
 const updHint = () => { if (hint && hero) hint.style.opacity = hero.getBoundingClientRect().top < -40 ? '0' : ''; };
 
 /* ── галерея: вертикальная прокрутка двигает ряды вбок ── */
-const gal = $('#gal'), stick = gal && $('.gal-sticky', gal), rows = gal ? $$('.gal-row', gal) : [], bar = gal && $('.gal-bar', gal);
+const gal = $('#gal .gal-sticky') ? $('#gal') : null, stick = gal && $('.gal-sticky', gal), rows = gal ? $$('.gal-row', gal) : [], bar = gal && $('.gal-bar', gal);
 let shifts = [], stickEmu = false;
 function sizeGal(){
   if (!gal) return;
