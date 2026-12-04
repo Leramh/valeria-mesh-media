@@ -155,7 +155,9 @@ const cur = $('#cursor');
 if (fine) {
   html.classList.add('has-cursor');
   let cx = -100, cy = -100, kx = -100, ky = -100;
-  addEventListener('mousemove', e => {
+  /* pointermove, а не mousemove: при рисовании pointerdown отменяет события мыши, и курсор стоял на месте */
+  addEventListener('pointermove', e => {
+    if (e.pointerType && e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
     mouse.x = kx = e.clientX; mouse.y = ky = e.clientY;
     mouse.in = walls.map(W => W.wall).find(w => { const r = w.getBoundingClientRect(); return e.clientY > r.top && e.clientY < r.bottom; }) || null;
     const t = e.target.closest('[data-cursor="view"], a, button');
@@ -165,7 +167,8 @@ if (fine) {
   }, {passive:true});
   document.addEventListener('mouseleave', () => { mouse.in = null; cur.classList.add('is-hidden'); });
   document.addEventListener('mouseenter', () => cur.classList.remove('is-hidden'));
-  (function follow(){ cx += (kx - cx) * .22; cy += (ky - cy) * .22; cur.style.transform = `translate(${cx.toFixed(1)}px,${cy.toFixed(1)}px)`; requestAnimationFrame(follow); })();
+  (function follow(){ const k = walls.some(W => W.spraying) ? 1 : .22; /* во время рисования круг идёт точно за баллончиком */
+    cx += (kx - cx) * k; cy += (ky - cy) * k; cur.style.transform = `translate(${cx.toFixed(1)}px,${cy.toFixed(1)}px)`; requestAnimationFrame(follow); })();
 }
 
 /* ── манифест: слова загораются ── */
@@ -256,8 +259,8 @@ if (pv && fine) {
 
 /* ── перелёт: название уходит туда, где на странице проекта стоит заголовок ── */
 const marginPx = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--margin')) || 16;
-const h1Size = () => Math.min(64, Math.max(40, innerWidth * .04));
-const h1Top = () => innerWidth < 768 ? 110 : 140;
+const h1Size = () => Math.min(150, Math.max(48, innerWidth * .084)); /* как --t-d1 у заголовка кейса */
+const h1Top = () => innerWidth < 768 ? 120 : 150;
 $$('[data-flight]').forEach(a => a.addEventListener('click', e => {
   if (a.dataset.go || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0 || reduced) return;
   const name = $('.wx-name', a); if (!name) return;
@@ -286,7 +289,7 @@ if (pin) { requestAnimationFrame(() => requestAnimationFrame(() => pin.classList
 /* ── шапка: сплошной фон после первого экрана, тёмный над тёмными блоками ── */
 const hdr = $('.hdr');
 if (hdr) {
-  const darks = () => $$('.night');
+  const darks = () => $$('.night, .gal');
   const upd = () => {
     const h = hdr.offsetHeight, menu = document.body.classList.contains('menu-open');
     const first = $('main > *'), solid = menu || scrollY > 8 || (first && first.getBoundingClientRect().top < -8);
@@ -313,4 +316,53 @@ if (clock) {
     out.textContent = `${p.hour}:${p.minute}, ${fmtDay.format(d)}${gmt ? ' (' + gmt + ')' : ''}`; };
   tick(); setInterval(tick, 1000);
 }
+})();
+
+/* v11: галерея с рядами, линии пути, мазки под словами, подсказка «Листайте». */
+(() => {
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+
+/* ── появление линий пути и мазков ── */
+const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), {threshold:.25});
+$$('.tl, .vt, .mk').forEach(el => reduced ? el.classList.add('in') : io.observe(el));
+
+/* ── подсказка «Листайте» прячется после первой прокрутки ── */
+const hint = $('.scroll-hint'), hero = $('.home-hero');
+const updHint = () => { if (hint && hero) hint.style.opacity = hero.getBoundingClientRect().top < -40 ? '0' : ''; };
+
+/* ── галерея: вертикальная прокрутка двигает ряды вбок ── */
+const gal = $('#gal'), stick = gal && $('.gal-sticky', gal), rows = gal ? $$('.gal-row', gal) : [], bar = gal && $('.gal-bar', gal);
+let shifts = [], stickEmu = false;
+function sizeGal(){
+  if (!gal) return;
+  if (reduced) { gal.classList.add('gal--static'); return; }
+  const vw = innerWidth, vh = innerHeight;
+  shifts = rows.map(r => Math.max(0, r.scrollWidth - vw + parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--margin') || 16)));
+  const max = Math.max(...shifts, 0);
+  gal.style.height = (vh + max * 1.1) + 'px';
+  updGal();
+}
+function updGal(){
+  if (!gal || reduced) return;
+  const vh = innerHeight, vw = innerWidth, r = gal.getBoundingClientRect();
+  /* если обёртка Тильды ломает position:sticky, держим панель скриптом */
+  if (!stickEmu && r.top < -4 && r.bottom > vh + 4 && stick.getBoundingClientRect().top < -4) { stickEmu = true; stick.style.position = 'relative'; }
+  if (stickEmu) stick.style.transform = `translate3d(0,${Math.min(Math.max(-r.top, 0), r.height - vh).toFixed(1)}px,0)`;
+  if (r.bottom < 0 || r.top > vh) return;
+  const p = clamp(-r.top / Math.max(1, r.height - vh));
+  rows.forEach((row, i) => { const s = shifts[i] || 0, x = i % 2 ? -s * (1 - p) : -s * p;
+    row.style.transform = `translate3d(${x.toFixed(1)}px,0,0)`;
+    $$('.gal-it', row).forEach(it => { const b = it.getBoundingClientRect(), c = (b.left + b.width / 2) / vw - .5;
+      it.style.setProperty('--k', (1 + Math.min(.12, Math.abs(c) * .2)).toFixed(3)); }); });
+  if (bar) bar.style.setProperty('--p', p.toFixed(3));
+}
+
+const onScroll = () => { updHint(); updGal(); };
+document.addEventListener('scroll', onScroll, {passive:true, capture:true});
+addEventListener('resize', sizeGal);
+addEventListener('load', sizeGal);
+sizeGal(); onScroll();
 })();
